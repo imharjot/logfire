@@ -48,6 +48,7 @@ def message_from_db_statement(attributes: Mapping[str, Any], message: str | None
 TABLE_RE = '[\\w."\'`-]+'
 SELECT_RE = re.compile(rf'SELECT (.+?) FROM ({TABLE_RE})', flags=re.I | re.DOTALL)
 SELECT_CTE_RE = re.compile(rf'WITH (.+?) SELECT (.+?) FROM ({TABLE_RE})', flags=re.I | re.DOTALL)
+WITH_RE = re.compile(r'WITH ', flags=re.I)
 # The subquery alias is found with a separate search because a single regex retries every later 'FROM (' when the
 # alias is missing, which is quadratic in the length of the query.
 SELECT_SUBQUERY_RE = re.compile(r'SELECT (.+?) FROM \(', flags=re.I | re.DOTALL)
@@ -90,8 +91,13 @@ def summarize_query(db_statement: str) -> str | None:
         )
     elif select_match := SELECT_RE.match(db_statement):
         return select(*select_match.groups(), match_end=select_match.end(), db_statement=db_statement)
-    elif select_match := SELECT_CTE_RE.match(db_statement):
-        ctes, expr, table = select_match.groups()
+    elif WITH_RE.match(db_statement) and (
+        # Match against the statement with parenthesized text blanked out, so that the `SELECT` inside a CTE body
+        # (e.g. `AS ( SELECT ...` or `UNION ALL SELECT ...`) can't be mistaken for the outer query's.
+        # The blanked copy has the same length, so the match positions apply to the original statement.
+        select_match := SELECT_CTE_RE.match(blank_parentheses(db_statement))
+    ):
+        ctes, expr, table = (db_statement[select_match.start(i) : select_match.end(i)] for i in (1, 2, 3))
         return select(expr, table, match_end=select_match.end(), db_statement=db_statement, ctes=ctes)
     elif insert_match := INSERT_RE.match(db_statement):
         table, columns, values = insert_match.groups()
@@ -143,7 +149,21 @@ def outside_parentheses(s: str) -> str:
 
     Parentheses inside quoted strings or identifiers don't change the nesting depth.
     """
-    result: list[str] = []
+    return ''.join(char for char, is_outside in zip(s, _outside_parentheses_flags(s)) if is_outside)
+
+
+def blank_parentheses(s: str) -> str:
+    """Replace everything inside parentheses, including the parentheses themselves, with spaces.
+
+    Unlike `outside_parentheses`, this keeps the length of the string, so positions in the result
+    are also positions in `s`.
+    """
+    return ''.join(char if is_outside else ' ' for char, is_outside in zip(s, _outside_parentheses_flags(s)))
+
+
+def _outside_parentheses_flags(s: str) -> list[bool]:
+    """For each character of `s`, whether it is outside all parentheses (parentheses themselves count as inside)."""
+    flags: list[bool] = []
     depth = 0
     quote: str | None = None
     for char in s:
@@ -154,13 +174,14 @@ def outside_parentheses(s: str) -> str:
             quote = char
         elif char == '(':
             depth += 1
+            flags.append(False)
             continue
         elif char == ')':
             depth = max(depth - 1, 0)
+            flags.append(False)
             continue
-        if depth == 0:
-            result.append(char)
-    return ''.join(result)
+        flags.append(depth == 0)
+    return flags
 
 
 def truncate(s: str, length: int) -> str:

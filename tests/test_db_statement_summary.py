@@ -215,3 +215,31 @@ def test_ctes_with_parentheses_in_literals():
     q = "WITH foo AS (SELECT * FROM t WHERE name LIKE '%(%'), bar AS (SELECT ')' AS paren FROM foo) SELECT * FROM bar"
     # insert_assert(message_from_db_statement(attrs(q), None, 'SELECT'))
     assert message_from_db_statement(attrs(q), None, 'SELECT') == 'WITH …[2 CTEs] SELECT * FROM bar'
+
+
+def test_cte_body_on_new_line():
+    # After whitespace is collapsed this is `AS ( SELECT ...`, which must not be taken for the outer query.
+    q = """
+        WITH recent AS (
+            SELECT id, user_id, created_at
+            FROM orders
+            WHERE created_at > now() - interval '7 days'
+        )
+        SELECT user_id, count(*) FROM recent GROUP BY user_id
+    """
+    # insert_assert(message_from_db_statement(attrs(q), None, 'SELECT'))
+    assert (
+        message_from_db_statement(attrs(q), None, 'SELECT') == 'WITH recent AS (…) SELECT user_id, count(*) FROM recent'
+    )
+
+
+def test_cte_body_with_union():
+    q = 'WITH ids AS (SELECT id FROM table_one UNION ALL SELECT id FROM table_two) SELECT count(*) FROM ids WHERE id > 100'
+    # insert_assert(message_from_db_statement(attrs(q), None, 'SELECT'))
+    assert message_from_db_statement(attrs(q), None, 'SELECT') == 'WITH ids AS (…) SELECT count(*) FROM ids WHERE …'
+
+
+def test_cte_outer_select_with_subquery_in_expression():
+    q = 'WITH foo AS (SELECT id FROM table_one UNION ALL SELECT id FROM table_two) SELECT (SELECT 1) AS one FROM foo'
+    # insert_assert(message_from_db_statement(attrs(q), None, 'SELECT'))
+    assert message_from_db_statement(attrs(q), None, 'SELECT') == 'WITH foo AS (…) SELECT (SELECT 1) AS one FROM foo'
